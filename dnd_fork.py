@@ -121,12 +121,16 @@ def info_provider_attivo() -> dict:
 
 
 def chiave_provider(provider=None) -> str:
-    """Chiave del provider: ambiente > config salvata > legacy `.gemini_api_key`."""
+    """Chiave del provider: config del menu [Z] > ambiente > legacy `.gemini_api_key`.
+
+    La chiave impostata dal menu dentro l'applicativo e' autorevole:
+    una variabile d'ambiente rimasta impostata non la scavalla.
+    """
     provider = ai_providers.normalizza_provider(provider or provider_attivo()) or provider_attivo()
-    chiave = ai_providers.chiave_da_env(provider)
+    chiave = (CONFIG_AI.get("api_keys") or {}).get(provider, "")
     if chiave:
         return chiave
-    chiave = (CONFIG_AI.get("api_keys") or {}).get(provider, "")
+    chiave = ai_providers.chiave_da_env(provider)
     if chiave:
         return chiave
     if provider == "gemini":
@@ -2300,6 +2304,10 @@ def menu_principale(db: DnDDatabase, avventure: dict, personaggi: dict):
         print(f"  {MAGENTA}{GRASSETTO}[Z]{RESET} Configura Sorgente AI (provider, chiave, modello, base URL - Attivo: {provider_attivo()})")
         print(f"  {GIALLO}{GRASSETTO}[E]{RESET} Elimina un'avventura salvata")
         print(f"  {ROSSO}{GRASSETTO}[Q]{RESET} Chiudi ed esci dal programma\n")
+        if ai_providers.richiede_chiave(provider_attivo()) and not API_KEY_ATTIVA:
+            print(f"  {GIALLO}⚠️ Nessuna chiave API per {info_provider_attivo()['label']}: premi {MAGENTA}{GRASSETTO}[Z]{RESET}{GIALLO} per configurare la sorgente AI prima di iniziare.{RESET}")
+        elif provider_attivo() == "custom" and not ai_providers.normalizza_base_url(CONFIG_AI.get("base_url", ""), "custom"):
+            print(f"  {GIALLO}⚠️ Base URL custom non impostata: premi {MAGENTA}{GRASSETTO}[Z]{RESET}{GIALLO} (opzione 4) per configurarla.{RESET}")
 
         scelta = input(f"{VERDE}{GRASSETTO}Scelta > {RESET}").strip().lower()
         if scelta == "q":
@@ -5086,22 +5094,15 @@ def esegui_sessione(db: DnDDatabase, avventura: dict, personaggi: dict, api_key:
 
 
 def analizza_argomenti_ai(argv):
-    """Parsa gli argomenti AI senza rompere la sintassi storica.
+    """Unica compatibilita' CLI rimasta: la chiave posizionale storica.
 
-    Retrocompatibilita': il primo argomento posizionale NON-flag e'
-    la chiave API (per Gemini, o per il provider dato con --provider).
-    Flag: --provider, --model/--modello, --base-url, --api-key/--chiave,
-    anche nella forma --flag=valore.
+    La configurazione della sorgente AI (provider, chiave, modello,
+    base URL) avviene SOLO dentro l'applicativo, con il menu [Z] del
+    Menu Principale: i vecchi flag --provider/--model/--base-url/
+    --api-key vengono ignorati (con avviso) per non confondere.
     """
     cli = {}
-    mappa_flag = {
-        "--provider": "provider",
-        "--model": "model",
-        "--modello": "model",
-        "--base-url": "base_url",
-        "--api-key": "api_key",
-        "--chiave": "api_key",
-    }
+    flag_rimossi = {"--provider", "--model", "--modello", "--base-url", "--api-key", "--chiave"}
     i = 1
     while i < len(argv):
         arg = argv[i]
@@ -5111,35 +5112,43 @@ def analizza_argomenti_ai(argv):
         if arg == "--join":
             i += 2  # gestito prima di questa funzione in main()
             continue
-        nome, sep, valore_inline = arg.partition("=")
-        if nome in mappa_flag:
-            if sep:
-                valore = valore_inline.strip()
-            elif i + 1 < len(argv):
-                i += 1
-                valore = argv[i].strip()
-            else:
-                valore = ""
-            cli[mappa_flag[nome]] = valore
+        nome = arg.partition("=")[0]
+        if nome in flag_rimossi:
+            cli["_flag_rimossi"] = True
+            if "=" not in arg:
+                i += 1  # salta anche il valore del flag rimosso
         elif arg.startswith("--"):
-            pass  # flag sconosciuto: ignorato (come le vecchie versioni)
+            pass  # flag sconosciuto: ignorato
         elif "api_key" not in cli:
+            # Sintassi storica: python3 dnd_fork.py CHIAVE_API (Gemini).
             cli["api_key"] = arg.strip()
-            cli.setdefault("provider", "gemini")
+            cli["provider"] = "gemini"
         i += 1
     return cli
 
 
 def stampa_uso_ai():
-    print("Uso: python3 dnd_fork.py [CHIAVE_API] [--provider gemini|openai|deepseek|claude|custom]")
-    print("                               [--model NOME] [--base-url URL] [--api-key CHIAVE]")
-    print("Esempi:")
-    print("  python3 dnd_fork.py LA_CHIAVE_GEMINI                       (sintassi storica)")
-    print("  python3 dnd_fork.py --provider deepseek --api-key sk-...   (modello: deepseek-chat)")
-    print("  python3 dnd_fork.py --provider custom --base-url http://localhost:11434/v1 --model llama3")
-    print(f"Provider: {', '.join(ai_providers.PROVIDERS.keys())} | Ambiente: GEMINI_API_KEY, OPENAI_API_KEY,")
-    print("          DEEPSEEK_API_KEY, ANTHROPIC_API_KEY, DND_AI_PROVIDER/MODEL/BASE_URL/API_KEY")
-    print(f"Configurazione salvata in-game con il menu [Z] ({ai_providers.CONFIG_FILE}).")
+    print("Uso: python3 dnd_fork.py [CHIAVE_API_GEMINI]   (chiave posizionale storica, facoltativa)")
+    print("La sorgente AI si configura DENTRO l'applicativo, dal Menu Principale con il tasto [Z]:")
+    print(f"  provider ({', '.join(ai_providers.PROVIDERS.keys())}), chiave API, modello e base URL,")
+    print(f"  salvati in {ai_providers.CONFIG_FILE}. All'avvio si entra subito nel menu,")
+    print("  anche senza chiave: viene richiesta solo quando avvii un'avventura (menu [K]/[Z]).")
+
+
+def _avvisa_e_controlla_config_ai() -> bool:
+    """True se si puo' partire; altrimenti spiega nel menu cosa impostare con [Z]."""
+    info = info_provider_attivo()
+    if ai_providers.richiede_chiave(provider_attivo()) and not API_KEY_ATTIVA:
+        print(f"\n{GIALLO}⚠️ Chiave API {info['label']} non impostata.{RESET}")
+        if info.get("key_url"):
+            print(f"{DIM}Puoi ottenerla su: {info['key_url']}{RESET}")
+        print(f"{DIM}Impostala dal Menu Principale con [K] (chiave) o [Z] (sorgente AI completa).{RESET}")
+        return False
+    if provider_attivo() == "custom" and not ai_providers.normalizza_base_url(CONFIG_AI.get("base_url", ""), "custom"):
+        print(f"\n{GIALLO}⚠️ Base URL del provider custom non impostata.{RESET}")
+        print(f"{DIM}Impostala dal Menu Principale con [Z] (opzione 4).{RESET}")
+        return False
+    return True
 
 
 def main():
@@ -5155,32 +5164,16 @@ def main():
         stampa_uso_ai()
         return
 
-    # CLI > ambiente > .ai_config.json > legacy .gemini_api_key (solo Gemini).
+    if cli_ai.get("_flag_rimossi"):
+        print(f"{GIALLO}Nota: i flag --provider/--model/--base-url/--api-key non servono piu':")
+        print(f"la sorgente AI si configura dentro l'applicativo con il tasto [Z].{RESET}")
+
+    # Configurazione salvata dal menu [Z] > ambiente (fallback) > legacy
+    # .gemini_api_key; la chiave posizionale storica, se data, e' un
+    # override esplicito per questa sessione. Nessun prompt bloccante:
+    # si entra subito nel Menu Principale, anche senza chiave.
     CONFIG_AI = ai_providers.risolvi_config(cli_ai)
     sincronizza_stato_ai()
-
-    # Provider custom senza base URL: chiedila una sola volta all'avvio.
-    if provider_attivo() == "custom" and not (CONFIG_AI.get("base_url") or "").strip():
-        try:
-            url_custom = input(f"{CIANO}Base URL del provider custom (es. http://localhost:11434/v1) > {RESET}").strip()
-        except (KeyboardInterrupt, EOFError):
-            url_custom = ""
-        if url_custom:
-            CONFIG_AI["base_url"] = url_custom
-            salva_stato_ai()
-
-    # Chiave mancante per un provider che la richiede: prompt interattivo
-    # (per Gemini resta identico a prima, chiave legacy inclusa).
-    if ai_providers.richiede_chiave(provider_attivo()) and not API_KEY_ATTIVA:
-        API_KEY_ATTIVA = richiedi_api_key_interattiva(forza_richiesta=False)
-
-    if ai_providers.richiede_chiave(provider_attivo()) and not API_KEY_ATTIVA:
-        info = info_provider_attivo()
-        print(f"\n{ROSSO}Avvio annullato: nessuna chiave API fornita per {info['label']}.{RESET}")
-        if info.get("key_url"):
-            print(f"{DIM}Per ottenere una chiave visita: {info['key_url']}{RESET}")
-        print(f"{DIM}In alternativa imposta {', '.join(info['env_keys'])} oppure usa il menu [Z] dopo l'avvio con un provider a chiave opzionale.{RESET}")
-        return
 
     api_key = API_KEY_ATTIVA
     db = DnDDatabase(DB_FILE)
@@ -5197,8 +5190,7 @@ def main():
                 print(f"\n{GIALLO}Arrivederci, avventuriero! Tutti i progressi sono salvati in {DB_FILE}.{RESET}")
                 break
             elif modo == "host_lan":
-                if ai_providers.richiede_chiave(provider_attivo()) and not api_key:
-                    print(f"{ROSSO}Per ospitare una partita LAN serve la chiave API del provider attivo ({info_provider_attivo()['label']})! Usa i menu [K]/[Z].{RESET}")
+                if not _avvisa_e_controlla_config_ai():
                     time.sleep(1.5)
                     continue
                 avvia_host_lan(db, avventure, personaggi, api_key)
@@ -5207,8 +5199,7 @@ def main():
             elif modo == "join_lan":
                 avvia_client_lan()
             elif avventura_scelta:
-                if ai_providers.richiede_chiave(provider_attivo()) and not api_key:
-                    print(f"{ROSSO}Chiave API {info_provider_attivo()['label']} mancante! Usa i menu [K]/[Z] per impostarla.{RESET}")
+                if not _avvisa_e_controlla_config_ai():
                     time.sleep(1.5)
                     continue
                 esito = esegui_sessione(db, avventura_scelta, personaggi, api_key)

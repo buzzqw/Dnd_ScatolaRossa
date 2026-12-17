@@ -25,9 +25,12 @@ La configurazione attiva e' un dict::
         "api_keys": {"gemini": "...", "openai": "..."},  # per provider
     }
 
-Precedenza di risoluzione (vedi :func:`risolvi_config`):
-argomenti CLI > variabili d'ambiente > file ``.ai_config.json`` >
-chiave legacy ``.gemini_api_key`` (solo per Gemini, retrocompatibilita').
+Precedenza di risoluzione (vedi :func:`risolvi_config`): la configurazione
+si imposta dal menu ``[Z]`` dentro l'applicativo e viene salvata in
+``.ai_config.json``; al riavvio quella salvata vince sulle variabili
+d'ambiente (solo fallback) e sulla chiave legacy ``.gemini_api_key``
+(solo per Gemini, retrocompatibilita'). Fa eccezione la chiave
+posizionale storica passata all'avvio, che resta un override esplicito.
 """
 
 from __future__ import annotations
@@ -239,41 +242,55 @@ def chiave_legacy_gemini(percorso=LEGACY_KEY_FILE):
 
 
 def risolvi_config(cli=None, env=None, percorso=CONFIG_FILE, percorso_legacy=LEGACY_KEY_FILE):
-    """Unisce CLI > ambiente > file salvato > chiave legacy Gemini.
+    """Unisce salvato (menu [Z]) > ambiente > chiave legacy Gemini.
 
-    ``cli`` e' un dict opzionale con chiavi ``provider``, ``model``,
-    ``base_url``, ``api_key`` (chiave per il provider risultante).
+    ``cli`` contiene solo l'eventuale chiave posizionale storica
+    (``api_key``/``provider``): e' l'unico override esplicito da linea
+    di comando e vince su tutto il resto per quella sessione.
     """
     env = os.environ if env is None else env
     cli = cli or {}
     cfg = carica_config(percorso)
+    salvato = dict(cfg)
+    # Distingue "impostato nel menu e salvato" dai valori di default:
+    # senza file salvato, le variabili d'ambiente restano il fallback.
+    try:
+        with open(percorso, "r", encoding="utf-8") as f:
+            grezzo = json.load(f)
+        if not isinstance(grezzo, dict):
+            grezzo = {}
+    except Exception:
+        grezzo = {}
 
     provider = (
         normalizza_provider(cli.get("provider", ""))
+        or (normalizza_provider(grezzo.get("provider", "")) if "provider" in grezzo else "")
         or normalizza_provider(env.get("DND_AI_PROVIDER", ""))
-        or cfg["provider"]
+        or salvato["provider"]
     )
     cfg["provider"] = provider
 
-    modello = (cli.get("model") or env.get("DND_AI_MODEL") or "").strip()
-    if modello:
-        cfg["model"] = modello
-    elif provider != "custom" and cfg["model"] not in modelli_provider(provider):
-        # Resetta solo se il modello salvato e' un preset di UN ALTRO provider;
-        # un nome libero impostato per questo provider va conservato.
+    modello = (cli.get("model") or "").strip()
+    if not modello and "model" in grezzo and salvato["model"]:
+        # Conserva il modello salvato, salvo che sia un preset di un
+        # ALTRO provider (config cambiata a mano): in quel caso resetta.
+        # Un nome libero impostato per questo provider va conservato.
         modelli_altri = {m for nome, info in PROVIDERS.items()
                          if nome != provider for m in info["models"]}
-        if cfg["model"] in modelli_altri:
-            cfg["model"] = modello_default(provider)
+        if salvato["model"] not in modelli_altri:
+            modello = salvato["model"]
+    if not modello:
+        modello = (env.get("DND_AI_MODEL") or "").strip()
+    cfg["model"] = modello or modello_default(provider)
 
-    base_url = (cli.get("base_url") or env.get("DND_AI_BASE_URL") or "").strip()
-    if base_url:
-        cfg["base_url"] = base_url
+    base_url = (cli.get("base_url") or salvato.get("base_url", "")
+                or env.get("DND_AI_BASE_URL") or "").strip()
+    cfg["base_url"] = base_url
 
-    # Chiave: CLI esplicita > ambiente del provider > config salvata > legacy.
-    chiave = (cli.get("api_key") or "").strip() or chiave_da_env(provider, env)
+    # Chiave: posizionale esplicita > salvata dal menu [Z] > ambiente > legacy.
+    chiave = (cli.get("api_key") or "").strip() or salvato["api_keys"].get(provider, "")
     if not chiave:
-        chiave = cfg["api_keys"].get(provider, "")
+        chiave = chiave_da_env(provider, env)
     if not chiave and provider == "gemini":
         chiave = chiave_legacy_gemini(percorso_legacy)
         if chiave:

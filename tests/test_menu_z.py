@@ -63,19 +63,28 @@ class TestArgomentiCLI(unittest.TestCase):
         self.assertEqual(cli["api_key"], "AIzaSyLegacy")
         self.assertEqual(cli["provider"], "gemini")
 
-    def test_flag_provider(self):
+    def test_flag_provider_rimossi_e_ignorati(self):
+        # Niente configurazione da riga di comando: i flag provider
+        # sono ignorati (con avviso in main), i valori non diventano
+        # scambiati per la chiave posizionale storica.
         cli = dnd_fork.analizza_argomenti_ai(
             ["dnd_fork.py", "--provider", "deepseek", "--model=deepseek-chat",
              "--base-url", "https://api.deepseek.com/v1", "--api-key", "sk-ds"])
-        self.assertEqual(cli["provider"], "deepseek")
-        self.assertEqual(cli["model"], "deepseek-chat")
-        self.assertEqual(cli["base_url"], "https://api.deepseek.com/v1")
-        self.assertEqual(cli["api_key"], "sk-ds")
+        self.assertTrue(cli.get("_flag_rimossi"))
+        self.assertNotIn("api_key", cli)
 
-    def test_provider_con_posizionale(self):
-        cli = dnd_fork.analizza_argomenti_ai(["dnd_fork.py", "--provider", "openai", "sk-pos"])
-        self.assertEqual(cli["provider"], "openai")
-        self.assertEqual(cli["api_key"], "sk-pos")
+    def test_menu_avvisa_se_manca_la_chiave(self):
+        import io
+        from contextlib import redirect_stdout
+        risposte = iter(["q"])
+        buffer = io.StringIO()
+        with mock.patch.object(builtins, "input", lambda prompt="": next(risposte)), \
+                mock.patch.object(dnd_fork.os, "system", lambda _cmd: 0), \
+                redirect_stdout(buffer):
+            dnd_fork.menu_principale(FakeDB(), {}, {})
+        uscita = buffer.getvalue()
+        self.assertIn("[Z]", uscita)
+        self.assertIn("Nessuna chiave API", uscita)
 
 
 if __name__ == "__main__":

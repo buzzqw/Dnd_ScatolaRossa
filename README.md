@@ -66,7 +66,7 @@ python3 dnd-fork.py
 ### Sorgenti AI configurabili (tasto `[Z]`)
 Dal Menu Principale, il tasto **`[Z]`** apre la configurazione della sorgente AI attiva: provider, chiave API (per-provider), modello e base URL salvati in `.ai_config.json` (permessi `0600`, mai committato). Provider supportati:
 
-| Provider (`--provider`) | API | Variabile chiave | Modelli suggeriti |
+| Provider (scelta nel menu `[Z]`) | API | Variabile chiave (fallback) | Modelli suggeriti |
 |---|---|---|---|
 | `gemini` (default) | Google Gemini `generateContent` | `GEMINI_API_KEY` | catena storica `gemini-3.5-flash-lite`, … |
 | `openai` | OpenAI `/chat/completions` | `OPENAI_API_KEY` | `gpt-4o-mini`, `gpt-4.1-mini`, `gpt-4o` |
@@ -74,24 +74,12 @@ Dal Menu Principale, il tasto **`[Z]`** apre la configurazione della sorgente AI
 | `claude` | Anthropic `/v1/messages` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-5`, `claude-haiku-4-5`, … |
 | `custom` | Qualsiasi endpoint OpenAI-compatibile | `DND_AI_API_KEY` (opzionale) | libero, es. Ollama `http://localhost:11434/v1` |
 
-Precedenza di risoluzione: **argomenti CLI > variabili d'ambiente > `.ai_config.json` > `.gemini_api_key`** (quest'ultimo solo per Gemini, retrocompatibilità totale). Sono accettate anche `DND_AI_PROVIDER`, `DND_AI_MODEL`, `DND_AI_BASE_URL`, `DND_AI_API_KEY`. In sessione: `/provider <nome>` e `/modello <nome>`; PDF di modulo: inline su Gemini, blocco *document* su Claude, testo estratto (`pdftotext`) sugli endpoint OpenAI-compatibili.
+**Tutto si configura dentro l'applicativo, niente riga di comando**: all'avvio entri subito nel Menu Principale (anche senza chiave: trovi un avviso e premi `[Z]`). La configurazione salvata nel menu vince sulle variabili d'ambiente, che restano solo un fallback (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`, `DND_AI_*`); il vecchio `.gemini_api_key` è ancora letto per compatibilità. In sessione: `/provider <nome>` e `/modello <nome>`; PDF di modulo: inline su Gemini, blocco *document* su Claude, testo estratto (`pdftotext`) sugli endpoint OpenAI-compatibili.
 
-### Gestione della Chiave API Gemini (invariata)
-Al primo avvio con Gemini, il programma ti chiederà la tua chiave API:
-1. **Salvataggio locale facoltativo**: Puoi scegliere di salvarla in `.gemini_api_key` (con permessi protetti `0600`) per non doverla reinserire ai successivi avvii. La chiave viene sincronizzata anche in `.ai_config.json`.
-2. **Linea di comando**: Puoi passare la chiave direttamente come argomento (sintassi storica):
-   ```bash
-   python3 dnd-fork.py LA_TUA_CHIAVE_API
-   # oppure, per gli altri provider:
-   python3 dnd-fork.py --provider deepseek --api-key sk-... --model deepseek-chat
-   python3 dnd-fork.py --provider custom --base-url http://localhost:11434/v1 --model llama3
-   ```
-3. **Variabile d'ambiente**: Oppure impostare la variabile:
-   ```bash
-   export GEMINI_API_KEY="LA_TUA_CHIAVE_API"
-   python3 dnd-fork.py
-   ```
-4. **Gestione in-game**: Dal Menu Principale, premi `[K]` per la chiave del provider attivo (mascherata, modifica/rimozione) e `[Z]` per l'intera configurazione multi-provider. Il tasto `[M]` seleziona il modello del provider attivo (anche personalizzato).
+### Gestione della Chiave API (dal menu, non da riga di comando)
+1. Dal Menu Principale: `[Z]` per l'intera sorgente AI (provider, chiave per-provider, modello anche personalizzato, base URL custom) e `[K]` per la gestione rapida della chiave del provider attivo (mascherata, modifica/rimozione). Per Gemini la chiave viene sincronizzata anche nel legacy `.gemini_api_key` (`0600`).
+2. La chiave viene richiesta solo quando provi ad avviare un'avventura o a ospitare una LAN senza averla impostata: il programma ti rimanda al menu `[K]`/`[Z]`.
+3. Resta accettata, per sola retrocompatibilità, la vecchia chiave posizionale all'avvio (`python3 dnd-fork.py LA_CHIAVE_GEMINI`): non è il modo consigliato per configurare gli altri provider.
 
 ---
 

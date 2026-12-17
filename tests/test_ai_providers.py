@@ -147,6 +147,20 @@ class TestConfig(unittest.TestCase):
         ris = ai.risolvi_config(env={}, percorso=percorso, percorso_legacy="inesistente")
         self.assertEqual(ris["model"], "gpt-4o-mini")
 
+    def test_config_salvata_dal_menu_vince_su_ambiente(self):
+        # La sorgente si configura dentro l'applicativo (menu [Z]): cio'
+        # che e' stato salvato deve vincere sulle variabili d'ambiente.
+        percorso, _ = self._tmp()
+        salvata = cfg("openai", "gpt-4o", chiave="sk-saved")
+        ai.salva_config(salvata, percorso)
+        ris = ai.risolvi_config(
+            env={"OPENAI_API_KEY": "sk-env", "DND_AI_PROVIDER": "deepseek",
+                 "DND_AI_MODEL": "deepseek-chat"},
+            percorso=percorso, percorso_legacy="inesistente")
+        self.assertEqual(ris["provider"], "openai")
+        self.assertEqual(ris["model"], "gpt-4o")
+        self.assertEqual(ris["api_key_attiva"], "sk-saved")
+
     def test_cli_vince_su_env(self):
         percorso, legacy = self._tmp()
         ris = ai.risolvi_config(
