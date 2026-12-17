@@ -56,6 +56,39 @@ class TestMenuZ(unittest.TestCase):
         self.assertEqual(salvata["provider"], "openai")
         self.assertEqual(salvata["api_keys"]["openai"], "sk-openai-test-key-123")
 
+    def test_senza_chiave_non_si_avvia_avventura_esistente(self):
+        import io
+        from contextlib import redirect_stdout
+        avventure = {1: {"titolo": "Prova", "storia": [], "party": ["Valen"],
+                         "data": "", "stato_dungeon": {}}}
+        risposte = iter(["1", "q"])  # seleziona avventura, poi esce
+        buffer = io.StringIO()
+        with mock.patch.object(builtins, "input", lambda prompt="": next(risposte)), \
+                mock.patch.object(dnd_fork.os, "system", lambda _cmd: 0), \
+                mock.patch.object(dnd_fork.time, "sleep", lambda *_a: None), \
+                redirect_stdout(buffer):
+            _, modo = dnd_fork.menu_principale(FakeDB(), avventure, {})
+        self.assertEqual(modo, "exit")  # NON "local": la chiave manca
+        self.assertIn("non impostata", buffer.getvalue())
+
+    def test_chiamata_usa_chiave_corrente_dopo_cambio_provider(self):
+        import json as _json
+        dnd_fork.imposta_provider_ai("openai", salva=False)
+        dnd_fork.imposta_chiave_provider("sk-nuova-openai", salva=False)
+        visti = {}
+
+        def trasporto_finto(url, headers, payload, timeout):
+            visti["url"] = url
+            visti["headers"] = headers
+            return _json.dumps({"choices": [{"message": {"content": "OK"}}]}), "", 0
+
+        with mock.patch.object(dnd_fork.ai_providers, "trasporto_curl", trasporto_finto):
+            testo = dnd_fork.chiama_gemini(
+                [{"role": "user", "parts": [{"text": "Apro la porta"}]}],
+                "sk-vecchia-gemini", "SYS")
+        self.assertEqual(testo, "OK")
+        self.assertEqual(visti["headers"]["Authorization"], "Bearer sk-nuova-openai")
+
 
 class TestArgomentiCLI(unittest.TestCase):
     def test_posizionale_legacy_e_gemini(self):

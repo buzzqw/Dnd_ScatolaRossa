@@ -1843,7 +1843,11 @@ def chiama_ai(storia, api_key, system_prompt, pdf_path=None, desc_attesa="sta va
     cfg = dict(CONFIG_AI)
     cfg["provider"] = provider_attivo()
     cfg["model"] = MODELLO
-    cfg["api_key_attiva"] = (api_key or "").strip() or chiave_provider(cfg["provider"])
+    # La chiave attiva corrente (sincronizzata dai menu [Z]/[K] e da
+    # /provider) vince sullo snapshot passato dai call-site storici:
+    # dopo un cambio provider in sessione la chiave vecchia sarebbe
+    # quella del provider precedente e l'autenticazione fallirebbe.
+    cfg["api_key_attiva"] = API_KEY_ATTIVA or (api_key or "").strip() or chiave_provider(cfg["provider"])
     cfg.setdefault("api_keys", dict(CONFIG_AI.get("api_keys") or {}))
     if cfg["api_key_attiva"]:
         cfg["api_keys"][cfg["provider"]] = cfg["api_key_attiva"]
@@ -2313,6 +2317,12 @@ def menu_principale(db: DnDDatabase, avventure: dict, personaggi: dict):
         if scelta == "q":
             return None, "exit"
         elif scelta == "n":
+            # Controllo PRIMA di creare l'avventura: senza chiave/base URL
+            # si resta nel menu (con rimando a [Z]/[K]), niente avventure
+            # create e subito abbandonate.
+            if not _avvisa_e_controlla_config_ai():
+                time.sleep(1.2)
+                continue
             adv = crea_nuova_avventura(db, avventure, personaggi)
             if adv:
                 return adv, "local"
@@ -2351,6 +2361,9 @@ def menu_principale(db: DnDDatabase, avventure: dict, personaggi: dict):
             input(f"\n{DIM}Premi Invio per tornare al Menu Principale...{RESET}")
             continue
         elif scelta == "h":
+            if not _avvisa_e_controlla_config_ai():
+                time.sleep(1.2)
+                continue
             return None, "host_lan"
         elif scelta == "j":
             return None, "join_lan"
@@ -2421,6 +2434,9 @@ def menu_principale(db: DnDDatabase, avventure: dict, personaggi: dict):
             try:
                 idx = int(scelta) - 1
                 if 0 <= idx < len(lista_adv):
+                    if not _avvisa_e_controlla_config_ai():
+                        time.sleep(1.2)
+                        continue
                     return lista_adv[idx], "local"
             except ValueError:
                 pass
@@ -4750,6 +4766,7 @@ def esegui_sessione(db: DnDDatabase, avventura: dict, personaggi: dict, api_key:
             parti = azione.split(maxsplit=1)
             if len(parti) > 1 and parti[1].strip():
                 if imposta_provider_ai(parti[1].strip()):
+                    api_key = API_KEY_ATTIVA  # snapshot di sessione riallineato al nuovo provider
                     print(f"\n{VERDE}Provider AI impostato su: {GRASSETTO}{info_provider_attivo()['label']}{RESET} (modello: {MODELLO}, chiave: {maschera_chiave(API_KEY_ATTIVA)})")
                 else:
                     print(f"\n{GIALLO}Provider '{parti[1].strip()}' non valido.{RESET}")
