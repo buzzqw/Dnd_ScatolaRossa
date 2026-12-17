@@ -32,6 +32,9 @@ Il progetto è sviluppato in **Python 3 puro** utilizzando esclusivamente la **S
   * Riproduzione tramite `paplay`, `pw-play`, `aplay` o beep di riserva.
 * **🌐 Multiplayer LAN**:
   * Supporto per party cooperativo e architettura TCP Client/Server per giocare in rete locale.
+* **📖 Racconto Progressivo (romanzo dell'avventura)**:
+  * Con il toggle `[R]` nel Menu Principale o `/racconto on` in sessione, il DM scrive un capitolo di racconto letterario in terza persona ogni 3 turni, dopo i riposi lunghi e ai passaggi di livello, nella stessa risposta (nessuna chiamata extra).
+  * I capitoli sono salvati a parte nel database SQLite (mai mescolati alla storia di gioco) e si leggono con `/racconto` o si esportano in `cronache/racconto_*.md` con `/racconto esporta` (o `/esporta racconto`); `/racconto scrivi` ne genera uno su richiesta.
 * **💾 Persistenza SQLite**:
   * Database locale `dnd_becmi.db` con salvataggi automatici a ogni turno e gestione multi-avventura.
 
@@ -103,7 +106,8 @@ Durante la partita puoi digitare comandi naturali per il DM oppure utilizzare i 
 | `/modalita` | Alterna tra Modalità Interattiva (chiamata dadi) e Classica |
 | `/incontri` | Regola la frequenza dei mostri erranti (raro, normale, frequente, off) |
 | `/suoni` | Attiva o disattiva gli effetti sonori retro 8-bit |
-| `/esporta` | Salva la cronaca completa dell'avventura in Markdown |
+| `/racconto [on\|off\|scrivi\|esporta]` | Gestisce il Racconto Progressivo: attiva/disattiva, scrive un capitolo o esporta il romanzo |
+| `/esporta` | Salva la cronaca completa dell'avventura in Markdown (`/esporta racconto` esporta il racconto) |
 
 ---
 

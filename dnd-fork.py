@@ -66,6 +66,8 @@ SUONI_ATTIVI = True
 MODALITA_GIOCO_PREDEFINITA = "interattiva"
 MODALITA_GIOCO = MODALITA_GIOCO_PREDEFINITA
 AUTODADI_ATTIVI = (MODALITA_GIOCO == "classica")
+RACCONTO_PROGRESSIVO = False
+RACCONTO_INTERVALLO_TURNI = 3
 
 
 def carica_api_key_salvata() -> str:
@@ -399,7 +401,8 @@ class DnDDatabase:
                     party_json TEXT DEFAULT '[]',
                     data_aggiornamento TEXT NOT NULL,
                     modulo_pdf TEXT DEFAULT '',
-                    modulo_testo TEXT DEFAULT ''
+                    modulo_testo TEXT DEFAULT '',
+                    racconto_json TEXT DEFAULT '[]'
                 );
 
                 CREATE TABLE IF NOT EXISTS messaggi_storia (
@@ -428,6 +431,8 @@ class DnDDatabase:
                 self.conn.execute("ALTER TABLE avventure ADD COLUMN party_json TEXT DEFAULT '[]'")
             if "stato_dungeon_json" not in cols:
                 self.conn.execute("ALTER TABLE avventure ADD COLUMN stato_dungeon_json TEXT DEFAULT '{}'")
+            if "racconto_json" not in cols:
+                self.conn.execute("ALTER TABLE avventure ADD COLUMN racconto_json TEXT DEFAULT '[]'")
             cols_pg = [r["name"] for r in self.conn.execute("PRAGMA table_info(personaggi)").fetchall()]
             if "incantesimi_json" not in cols_pg:
                 self.conn.execute("ALTER TABLE personaggi ADD COLUMN incantesimi_json TEXT DEFAULT '{}'")
@@ -511,10 +516,12 @@ class DnDDatabase:
             "torcia_attiva": adv.get("torcia_attiva", True)
         }
         st_dungeon_str = json.dumps(st_dungeon, ensure_ascii=False)
+        racconto = adv.get("racconto") if isinstance(adv.get("racconto"), list) else []
+        racconto_str = json.dumps(racconto, ensure_ascii=False)
         with self.conn:
             self.conn.execute("""
-                INSERT INTO avventure (id, titolo, eroe_nome, party_json, data_aggiornamento, modulo_pdf, modulo_testo, stato_dungeon_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO avventure (id, titolo, eroe_nome, party_json, data_aggiornamento, modulo_pdf, modulo_testo, stato_dungeon_json, racconto_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     titolo = excluded.titolo,
                     eroe_nome = excluded.eroe_nome,
@@ -522,12 +529,13 @@ class DnDDatabase:
                     data_aggiornamento = excluded.data_aggiornamento,
                     modulo_pdf = excluded.modulo_pdf,
                     modulo_testo = excluded.modulo_testo,
-                    stato_dungeon_json = excluded.stato_dungeon_json
+                    stato_dungeon_json = excluded.stato_dungeon_json,
+                    racconto_json = excluded.racconto_json
             """, (
                 adv["id"], adv["titolo"], eroe_principale, party_str,
                 adv.get("data", datetime.now().strftime("%d/%m/%Y %H:%M")),
                 adv.get("modulo_pdf", ""), adv.get("modulo_testo", ""),
-                st_dungeon_str
+                st_dungeon_str, racconto_str
             ))
 
     def aggiungi_messaggio(self, avventura_id: str, ruolo: str, testo: str):
@@ -607,6 +615,13 @@ class DnDDatabase:
                 st_dungeon = json.loads(r["stato_dungeon_json"] or "{}")
             except Exception:
                 st_dungeon = {}
+            try:
+                colonne = r.keys()
+                racconto = json.loads(r["racconto_json"] or "[]") if "racconto_json" in colonne else []
+                if not isinstance(racconto, list):
+                    racconto = []
+            except Exception:
+                racconto = []
 
             avventure[adv_id] = {
                 "id": adv_id,
@@ -619,6 +634,7 @@ class DnDDatabase:
                 "modulo_pdf": r["modulo_pdf"] or "",
                 "modulo_testo": r["modulo_testo"] or "",
                 "stato_dungeon": st_dungeon,
+                "racconto": racconto,
                 "torcia_turni_rimasti": st_dungeon.get("torcia_turni", 6),
                 "torcia_attiva": st_dungeon.get("torcia_attiva", True)
             }
@@ -1023,6 +1039,7 @@ HELP_TESTO = f"""{CIANO}{GRASSETTO}=== GUIDA AI COMANDI - D&D SCATOLA ROSSA (v9.
   {VERDE}/ambiente{RESET} [tipo]         Mostra o imposta l'ambiente (taverna, citta, dungeon, auto).
   {VERDE}/incontri{RESET} [raro|norm|off]Regola la frequenza incontri erranti dungeon (default: rari con cooldown).
   {VERDE}/modalita{RESET} [interattiva|classica] Alterna tra modalità 'interattiva' (chiamata dadi DM) e 'classica' (auto).
+  {VERDE}/racconto{RESET} [on|off|scrivi|esporta] Racconto Progressivo: il DM scrive capitoli di romanzo ogni 3 turni/eventi.
 
 {GIALLO}Dadi e Strumenti di Esplorazione:{RESET}
   {VERDE}/d20{RESET} (o /d8+1, /2d6)     Tira dadi reali dal tuo PC e invia il risultato al Dungeon Master.
@@ -1031,7 +1048,7 @@ HELP_TESTO = f"""{CIANO}{GRASSETTO}=== GUIDA AI COMANDI - D&D SCATOLA ROSSA (v9.
   {VERDE}/suoni{RESET} (o /suoni test)   Attiva/disattiva gli effetti sonori o esegue il test audio retro.
 
 {GIALLO}Database SQLite, Navigazione e Uscita:{RESET}
-  {VERDE}/esporta{RESET} (o /esporta pdf) Esporta cronaca Markdown, mappa tattica o scheda in PDF A4.
+  {VERDE}/esporta{RESET} (o /esporta pdf) Esporta cronaca Markdown, mappa tattica, scheda PDF A4 o il racconto (/esporta racconto).
   {VERDE}/modello{RESET} (o /ai)         Mostra o imposta il modello AI del provider attivo.
   {VERDE}/provider{RESET} <nome>       Mostra o cambia sorgente AI (gemini, openai, deepseek, claude, custom). Menu [Z].
   {VERDE}/sql{RESET} (o /db)             Mostra stato e statistiche del database SQLite ({DB_FILE}).
@@ -1482,7 +1499,226 @@ def migra_json_in_sqlite(db: DnDDatabase):
     return db.carica_tutte_avventure(), db.carica_tutti_personaggi()
 
 
-def costruisci_system_prompt(eroi_party: list, avventura=None):
+# ==============================================================================
+# RACCONTO PROGRESSIVO (romanzo dell'avventura)
+# ==============================================================================
+
+def racconto_abilitato(avventura) -> bool:
+    if not isinstance(avventura, dict):
+        return RACCONTO_PROGRESSIVO
+    st_d = avventura.get("stato_dungeon") or {}
+    return bool(st_d.get("racconto_progressivo", RACCONTO_PROGRESSIVO))
+
+
+def capitoli_racconto(avventura) -> list:
+    if not isinstance(avventura, dict):
+        return []
+    cap = avventura.get("racconto")
+    if isinstance(cap, list):
+        return [c for c in cap if isinstance(c, dict) and str(c.get("testo", "")).strip()]
+    return []
+
+
+def ultimo_capitolo_racconto(avventura):
+    capitoli = capitoli_racconto(avventura)
+    return capitoli[-1] if capitoli else None
+
+
+def segna_evento_racconto(avventura, motivo: str):
+    """Segna un evento narrativo (riposo lungo, level-up) per il prossimo capitolo."""
+    if not racconto_abilitato(avventura):
+        return
+    st_d = avventura.setdefault("stato_dungeon", {})
+    st_d["racconto_evento_pendente"] = motivo
+
+
+def prossimo_motivo_racconto(avventura, turno_attuale: int):
+    """Motivo per cui generare un capitolo in questo turno, oppure None."""
+    if not racconto_abilitato(avventura):
+        return None
+    st_d = avventura.setdefault("stato_dungeon", {})
+    pendente = st_d.pop("racconto_evento_pendente", None)
+    if pendente:
+        return str(pendente)
+    capitoli = capitoli_racconto(avventura)
+    ultimo_turno = max((int(c.get("turno", 0) or 0) for c in capitoli), default=0)
+    if turno_attuale - ultimo_turno >= RACCONTO_INTERVALLO_TURNI:
+        return f"turno {turno_attuale}"
+    return None
+
+
+def aggiungi_capitolo_racconto(avventura, testo: str, motivo: str = "", turno: int = 0) -> dict:
+    testo = (testo or "").strip()
+    if not isinstance(avventura.get("racconto"), list):
+        avventura["racconto"] = []
+    capitolo = {
+        "turno": int(turno),
+        "motivo": motivo or "",
+        "timestamp": datetime.now().strftime("%d/%m/%Y %H:%M"),
+        "testo": testo,
+    }
+    if testo:
+        avventura["racconto"].append(capitolo)
+    return capitolo
+
+
+def costruisci_blocco_istruzione_racconto(motivo: str, avventura) -> str:
+    ultimo = ultimo_capitolo_racconto(avventura)
+    continuita = ""
+    if ultimo:
+        coda = str(ultimo.get("testo", ""))[-1400:]
+        continuita = (
+            "\nPer continuità, ecco la parte finale dell'ultimo capitolo già scritto "
+            f"(NON ripeterla, prosegui da lì):\n\"\"\"{coda}\"\"\"\n"
+        )
+    return (
+        "\n\nISTRUZIONE OBBLIGATORIA - RACCONTO PROGRESSIVO (CAPITOLO): "
+        f"Motivo di questo capitolo: {motivo}. "
+        "Dopo la domanda finale 'Cosa fate?' aggiungi SEMPRE in fondo alla tua risposta un blocco esattamente nel formato: "
+        "[RACCONTO: <testo del capitolo>]. "
+        "Il <testo del capitolo> deve essere prosa letteraria in italiano, in terza persona, di circa 150-220 parole, "
+        "che racconta SOLO gli eventi realmente accaduti finora (scelte dei personaggi, esiti dei dadi, conseguenze), "
+        "senza inventare fatti nuovi, senza domande, senza titoli e senza parentesi quadre al suo interno. "
+        "Chiuso il blocco, non aggiungere altro testo dopo." + continuita
+    )
+
+
+def estrai_blocco_racconto(testo: str):
+    """Separa il blocco [RACCONTO: ...] dal resto della risposta del DM."""
+    if not testo:
+        return testo or "", None
+    trovato = re.search(r"\[\s*RACCONTO\s*:\s*(.*?)\]\s*$", testo, flags=re.DOTALL | re.IGNORECASE)
+    if not trovato:
+        trovato = re.search(r"\[\s*RACCONTO\s*\](.*?)\[\s*/\s*RACCONTO\s*\]", testo, flags=re.DOTALL | re.IGNORECASE)
+    if not trovato:
+        trovato = re.search(r"\[\s*RACCONTO\s*:\s*(.*?)\]", testo, flags=re.DOTALL | re.IGNORECASE)
+    if not trovato:
+        return testo, None
+    capitolo = (trovato.group(1) or "").strip()
+    pulito = (testo[:trovato.start()] + testo[trovato.end():]).strip()
+    pulito = re.sub(r"\n{3,}", "\n\n", pulito)
+    return pulito, (capitolo or None)
+
+
+def genera_capitolo_racconto_manuale(db, avventura, eroi_party, api_key, motivo="richiesta manuale"):
+    """Genera su richiesta un capitolo del racconto dalla storia corrente."""
+    ultimo = ultimo_capitolo_racconto(avventura)
+    continuita = ""
+    if ultimo:
+        continuita = (
+            "\nUltimo capitolo già scritto (prosegui da qui senza ripeterlo):\n"
+            f"\"\"\"{str(ultimo.get('testo', ''))[-3000:]}\"\"\"\n"
+        )
+    sistema = (
+        "Sei il cronista ufficiale di una campagna di Dungeons & Dragons BECMI. "
+        "Scrivi in italiano, in terza persona, un capitolo di racconto letterario di circa 180-250 parole. "
+        "Racconta SOLO gli eventi realmente accaduti nella storia fornita (scelte del gruppo, esiti dei dadi, conseguenze), "
+        "senza inventare fatti nuovi e senza domande finali. Rispondi esclusivamente con il testo del capitolo, "
+        "senza titolo, senza virgolette e senza parentesi quadre." + continuita
+    )
+    testo = chiama_gemini(avventura.get("storia", []), api_key, sistema, desc_attesa="sta scrivendo il capitolo del racconto")
+    testo = (testo or "").strip()
+    if "[RACCONTO" in testo.upper():
+        _, estratto = estrai_blocco_racconto(testo)
+        if estratto:
+            testo = estratto
+    turno = len(avventura.get("storia", [])) // 2
+    capitolo = aggiungi_capitolo_racconto(avventura, testo, motivo=motivo, turno=turno)
+    db.salva_metadati_avventura(avventura)
+    return capitolo
+
+
+def mostra_racconto(avventura):
+    capitoli = capitoli_racconto(avventura)
+    stato = "ATTIVO" if racconto_abilitato(avventura) else "DISATTIVO"
+    print(f"{CIANO}{GRASSETTO}=== RACCONTO PROGRESSIVO: {avventura.get('titolo', 'Avventura').upper()} ==={RESET}")
+    print(f"{DIM}Stato: {stato} | Capitoli: {len(capitoli)} | Generazione automatica ogni {RACCONTO_INTERVALLO_TURNI} turni + riposi lunghi e passaggi di livello{RESET}\n")
+    if not capitoli:
+        print(f"{GIALLO}Nessun capitolo scritto finora.{RESET} Usa '/racconto scrivi' per generarne uno subito oppure '/racconto on' per attivare la scrittura progressiva.")
+        return
+    for idx, cap in enumerate(capitoli, 1):
+        print(f"{GIALLO}{GRASSETTO}--- Capitolo {idx}{DIM} (turno {cap.get('turno', 0)}, {cap.get('motivo', '')}, {cap.get('timestamp', '')}){RESET}{GIALLO}{GRASSETTO} ---{RESET}")
+        print(cap.get("testo", "").strip())
+        print()
+
+
+def esporta_racconto_markdown(avventura: dict):
+    capitoli = capitoli_racconto(avventura)
+    if not capitoli:
+        print(f"{GIALLO}Nessun capitolo del racconto da esportare. Attiva il Racconto Progressivo o usa '/racconto scrivi'.{RESET}")
+        return None
+    os.makedirs("cronache", exist_ok=True)
+    titolo_pulito = re.sub(r"[^\w\-_]", "_", avventura.get("titolo", "avventura")).strip("_")
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M")
+    percorso = os.path.join("cronache", f"racconto_{titolo_pulito}_{timestamp}.md")
+    party = [p for p in (avventura.get("party") or [avventura.get("eroe", "")]) if p]
+    righe = [f"# 📖 {avventura.get('titolo', 'Avventura')} — Racconto dell'Avventura", ""]
+    righe.append(f"- **Compagnia:** {', '.join(party)}")
+    righe.append(f"- **Capitoli:** {len(capitoli)}")
+    righe.append(f"- **Esportato il:** {datetime.now().strftime('%d/%m/%Y %H:%M')}")
+    righe.append("")
+    for idx, cap in enumerate(capitoli, 1):
+        righe.append(f"## Capitolo {idx} — Turno {cap.get('turno', 0)} ({cap.get('motivo', '')})")
+        righe.append("")
+        righe.append(cap.get("testo", "").strip())
+        righe.append("")
+    with open(percorso, "w", encoding="utf-8") as f:
+        f.write("\n".join(righe) + "\n")
+    suona("tesoro")
+    print(f"\n{VERDE}{GRASSETTO}Racconto esportato con successo!{RESET}")
+    print(f"{CIANO}Percorso file:{RESET} {os.path.abspath(percorso)}")
+    return percorso
+
+
+def gestisci_comando_racconto(db, eroi_party, avventura, azione, api_key):
+    parti = azione.split(maxsplit=1)
+    sub = parti[1].strip().lower() if len(parti) > 1 else ""
+    st_d = avventura.setdefault("stato_dungeon", {})
+    if sub in ["on", "attiva", "attivo", "si", "sì", "1"]:
+        st_d["racconto_progressivo"] = True
+        db.salva_metadati_avventura(avventura)
+        print(f"\n{VERDE}📖 Racconto Progressivo ATTIVATO per questa avventura.{RESET}")
+        print(f"{DIM}Un nuovo capitolo verrà scritto dal DM ogni {RACCONTO_INTERVALLO_TURNI} turni, dopo i riposi lunghi e ai passaggi di livello.{RESET}")
+        return
+    if sub in ["off", "disattiva", "disattivo", "no", "0"]:
+        st_d["racconto_progressivo"] = False
+        st_d.pop("racconto_evento_pendente", None)
+        db.salva_metadati_avventura(avventura)
+        print(f"\n{ROSSO}📖 Racconto Progressivo DISATTIVATO per questa avventura.{RESET} I capitoli già scritti restano disponibili con /racconto.")
+        return
+    if sub in ["toggle", "cambia"]:
+        st_d["racconto_progressivo"] = not racconto_abilitato(avventura)
+        if not st_d["racconto_progressivo"]:
+            st_d.pop("racconto_evento_pendente", None)
+        db.salva_metadati_avventura(avventura)
+        stato = "ATTIVATO" if st_d["racconto_progressivo"] else "DISATTIVATO"
+        print(f"\n{GIALLO}📖 Racconto Progressivo {stato}.{RESET}")
+        return
+    if sub in ["scrivi", "genera", "forza", "nuovo", "capitolo"]:
+        try:
+            capitolo = genera_capitolo_racconto_manuale(db, avventura, eroi_party, api_key, motivo="richiesta manuale")
+        except Exception as e:
+            print(f"{ROSSO}Impossibile generare il capitolo del racconto:{RESET}", e)
+            return
+        if not capitolo.get("testo"):
+            print(f"{GIALLO}Il DM non ha prodotto testo per il capitolo.{RESET}")
+            return
+        n = len(capitoli_racconto(avventura))
+        print(f"\n{GIALLO}{GRASSETTO}=== CAPITOLO {n} DEL RACCONTO ==={RESET}\n{capitolo['testo']}\n")
+        print(f"{DIM}Capitolo salvato. Usa /racconto per leggere tutti i capitoli o /racconto esporta per il file Markdown.{RESET}")
+        return
+    if sub in ["esporta", "export", "salva", "md"]:
+        esporta_racconto_markdown(avventura)
+        return
+    if sub in ["stato", "status"]:
+        stato = "ATTIVO" if racconto_abilitato(avventura) else "DISATTIVO"
+        print(f"\n{CIANO}Racconto Progressivo: {GRASSETTO}{stato}{RESET} | Capitoli: {len(capitoli_racconto(avventura))}")
+        return
+    mostra_racconto(avventura)
+    print(f"{DIM}Comandi: /racconto [on|off|toggle|scrivi|esporta|stato]{RESET}")
+
+
+def costruisci_system_prompt(eroi_party: list, avventura=None, racconto_motivo=None):
     blocco_modulo = ""
     if avventura:
         mod_nome = avventura.get("modulo_pdf", "")
@@ -1573,6 +1809,10 @@ def costruisci_system_prompt(eroi_party: list, avventura=None):
             "riportandoli comunque in chiaro tra parentesi quadre [...] nella tua narrazione! "
         )
 
+    blocco_racconto = ""
+    if racconto_motivo:
+        blocco_racconto = costruisci_blocco_istruzione_racconto(racconto_motivo, avventura)
+
     return (
         "Agisci come un Dungeon Master esperto di Dungeons & Dragons Edizione Mentzer / BECMI completa "
         "(Basic, Expert, Companion, Master, Immortal - Livelli 1-36 e Ranghi Immortali) in lingua italiana. "
@@ -1585,10 +1825,12 @@ def costruisci_system_prompt(eroi_party: list, avventura=None):
         "6. Chiudi SEMPRE ogni messaggio con una riga vuota, poi TUTTI i riquadri aggiornati del party (una riga per ogni personaggio) e infine la domanda:\n"
         f"{blocco_riquadri}\nCosa fate?"
         + blocco_modulo
+        + blocco_racconto
     )
 
 
-def aggiorna_party_da_riquadro(eroi_party: list, testo_dm: str):
+def aggiorna_party_da_riquadro(eroi_party: list, testo_dm: str, avventura=None):
+    livello_salito = False
     for eroe in eroi_party:
         nome_esc = re.escape(eroe["nome"])
         pat_nome = rf"\[\s*{nome_esc}\s*\|\s*PF:\s*(-?\d+)/(\d+)\s*\|\s*CA:\s*(-?\d+).*?\|\s*MO:\s*(\d+)\s*\|\s*PE:\s*(\d+)\]"
@@ -1607,7 +1849,11 @@ def aggiorna_party_da_riquadro(eroi_party: list, testo_dm: str):
                 suona("danno")
             elif eroe["mo"] > vecchie_mo:
                 suona("tesoro")
-            verifica_passaggio_livello(eroe)
+            if verifica_passaggio_livello(eroe):
+                livello_salito = True
+
+    if livello_salito and avventura is not None:
+        segna_evento_racconto(avventura, "passaggio di livello")
 
     if "20 ->" in testo_dm or "20 naturale" in testo_dm.lower() or "critico" in testo_dm.lower():
         suona("critico")
@@ -1757,9 +2003,10 @@ def pulisci_schermo(avventura, eroi_party: list, ruolo_rete=""):
     tempo_str = f"{minuti_tot // 60}h {minuti_tot % 60:02d}m"
     badge_rete = f" | {MAGENTA}{ruolo_rete}{RESET}" if ruolo_rete else ""
     mod_badge = f"{VERDE}🎲 Interattiva{RESET}" if st_dungeon.get("modalita_gioco", MODALITA_GIOCO) == "interattiva" else f"{GIALLO}🎲 Classica{RESET}"
-    print(f"{ROSSO}{GRASSETTO}=== D&D BECMI [SQLite] ==={RESET} {GIALLO}{avventura['titolo']}{RESET} {DIM}| Turno {turno} ({tempo_str}){RESET} | {stato_luce} | {mod_badge} | {CIANO}DM AI: {VERDE}{GRASSETTO}{MODELLO}{RESET}{badge_rete}")
+    racc_badge = f" | {MAGENTA}📖 Racconto{RESET}" if racconto_abilitato(avventura) else ""
+    print(f"{ROSSO}{GRASSETTO}=== D&D BECMI [SQLite] ==={RESET} {GIALLO}{avventura['titolo']}{RESET} {DIM}| Turno {turno} ({tempo_str}){RESET} | {stato_luce} | {mod_badge}{racc_badge} | {CIANO}DM AI: {VERDE}{GRASSETTO}{MODELLO}{RESET}{badge_rete}")
     print(f"{CIANO}Party:{RESET} {nomi_str}")
-    print(f"{CIANO}Comandi:{RESET} /gruppo | /scheda | /inventario | /magia | /lancia | /modalita | /torcia | /ambiente | /incontri | /mappa | /esporta | /stop  {MAGENTA}[DM AI: {VERDE}{GRASSETTO}{MODELLO}{MAGENTA}]{RESET}")
+    print(f"{CIANO}Comandi:{RESET} /gruppo | /scheda | /inventario | /magia | /lancia | /modalita | /racconto | /torcia | /ambiente | /incontri | /mappa | /esporta | /stop  {MAGENTA}[DM AI: {VERDE}{GRASSETTO}{MODELLO}{MAGENTA}]{RESET}")
     print(f"{DIM}" + "-" * 96 + f"{RESET}\n")
 
 
@@ -2138,8 +2385,10 @@ def crea_nuova_avventura(db: DnDDatabase, avventure: dict, personaggi: dict):
         "note": "",
         "modulo_pdf": modulo_pdf,
         "modulo_testo": modulo_testo,
+        "racconto": [],
         "stato_dungeon": {
             "modalita_gioco": modalita_adv,
+            "racconto_progressivo": RACCONTO_PROGRESSIVO,
             "torcia_turni": 6,
             "torcia_attiva": False,
             "luce_ambientale": True,
@@ -2271,7 +2520,7 @@ def menu_configura_ai():
 
 
 def menu_principale(db: DnDDatabase, avventure: dict, personaggi: dict):
-    global MODELLO, MODALITA_GIOCO, AUTODADI_ATTIVI, API_KEY_ATTIVA
+    global MODELLO, MODALITA_GIOCO, AUTODADI_ATTIVI, API_KEY_ATTIVA, RACCONTO_PROGRESSIVO
     while True:
         os.system("clear" if os.name == "posix" else "cls")
         print(LOGO_INTRO)
@@ -2303,6 +2552,8 @@ def menu_principale(db: DnDDatabase, avventure: dict, personaggi: dict):
         print(f"  {MAGENTA}{GRASSETTO}[H]{RESET} Ospita Partita in LAN (Server TCP su {ip_lan}:{DEFAULT_LAN_PORT})")
         print(f"  {MAGENTA}{GRASSETTO}[J]{RESET} Unisciti a Partita in LAN (Client TCP verso Host)")
         print(f"  {GIALLO}{GRASSETTO}[I]{RESET} Modalità di Gioco (Attiva: {mod_badge_menu})")
+        racc_badge = f"{VERDE}ATTIVO{RESET}" if RACCONTO_PROGRESSIVO else f"{DIM}DISATTIVO{RESET}"
+        print(f"  {MAGENTA}{GRASSETTO}[R]{RESET} Racconto Progressivo (Attivo: {racc_badge})")
         print(f"  {CIANO}{GRASSETTO}[M]{RESET} Seleziona Modello AI ({info_provider_attivo()['label']} - Attivo: {MODELLO})")
         print(f"  {GIALLO}{GRASSETTO}[K]{RESET} Gestione Chiave API {info_provider_attivo()['label']} (Attiva: {maschera_chiave(API_KEY_ATTIVA)})")
         print(f"  {MAGENTA}{GRASSETTO}[Z]{RESET} Configura Sorgente AI (provider, chiave, modello, base URL - Attivo: {provider_attivo()})")
@@ -2367,6 +2618,15 @@ def menu_principale(db: DnDDatabase, avventure: dict, personaggi: dict):
             return None, "host_lan"
         elif scelta == "j":
             return None, "join_lan"
+        elif scelta == "r":
+            RACCONTO_PROGRESSIVO = not RACCONTO_PROGRESSIVO
+            stato_r = f"{VERDE}ATTIVO{RESET}" if RACCONTO_PROGRESSIVO else f"{ROSSO}DISATTIVO{RESET}"
+            print(f"\n{MAGENTA}📖 Racconto Progressivo impostato su: {GRASSETTO}{stato_r}{RESET}")
+            if RACCONTO_PROGRESSIVO:
+                print(f"{CIANO}Il DM scriverà capitoli di romanzo ogni {RACCONTO_INTERVALLO_TURNI} turni, dopo i riposi lunghi e ai passaggi di livello.{RESET}")
+                print(f"{DIM}Si applica alle nuove avventure e a quelle senza un'impostazione propria; in sessione usa /racconto.{RESET}")
+            time.sleep(1.2)
+            continue
         elif scelta == "i":
             print(f"\n{CIANO}{GRASSETTO}=== SELEZIONE MODALITÀ DI GIOCO ==={RESET}")
             print(f"  {VERDE}[1] Interattiva (Dadi Reali & Chiamata DM){RESET} - {DIM}CONSIGLIATA{RESET}")
@@ -2539,6 +2799,7 @@ def gestisci_comando_livello(db: DnDDatabase, eroi_party: list, avventura: dict)
     mostra_scheda(eroe)
     avanzamenti = verifica_passaggio_livello(eroe)
     if avanzamenti:
+        segna_evento_racconto(avventura, "passaggio di livello")
         msg = f"{eroe['nome']} e salito al Livello {eroe['livello']} ({eroe['fascia_becmi']})! Ora ha {eroe['pf_max']} PF max, {eroe['attacco']}."
         risp = f"Congratulazioni! Ho registrato il passaggio di {eroe['nome']} al Livello {eroe['livello']}.\n\nCosa fate?"
         avventura["storia"].append({"role": "user", "parts": [{"text": msg}]})
@@ -2571,6 +2832,7 @@ def gestisci_comando_livello(db: DnDDatabase, eroi_party: list, avventura: dict)
             sincronizza_statistiche_becmi(eroe)
             db.salva_personaggio(eroe)
             suona("levelup")
+            segna_evento_racconto(avventura, "passaggio di livello")
             print(f"{VERDE}Livello di {eroe['nome']} aumentato a {eroe['livello']} ({eroe['fascia_becmi']})!{RESET}")
             time.sleep(1.2)
     elif scelta == "2" and not eroe.get("immortale"):
@@ -2582,6 +2844,7 @@ def gestisci_comando_livello(db: DnDDatabase, eroi_party: list, avventura: dict)
         sincronizza_statistiche_becmi(eroe)
         db.salva_personaggio(eroe)
         suona("levelup")
+        segna_evento_racconto(avventura, "ascesa immortale")
         print(f"{MAGENTA}{GRASSETTO}ASCENSIONE COMPLETATA! {eroe['nome']} e ora un Immortale Iniziato (Liv. 1)!{RESET}")
         msg_u = f"{eroe['nome']} ha completato la Quest per l'Immortalita ed e asceso al Rango Immortale (Iniziato, Livello Immortale 1)!"
         msg_m = f"I cieli si squarciano mentre {eroe['nome']} abbandona la condizione mortale per entrare nella Sfera degli Immortali!\n\nCosa fate?"
@@ -3461,7 +3724,7 @@ def aggiorna_manuale_comandi_pdf(forza: bool = False, silenzioso: bool = False) 
     p2.text(45, 491, "/livello (o /levelup)   : Verifica i PE e gestisce il passaggio di livello automatico (PF, tiro dadi vita e nuovi privilegi).", "F2", 8.5, (0.54, 0, 0))
     p2.text(45, 477, "/emporio (o /negozio)   : Accede al mercato della Scatola Rossa: compra armi, armature, torce, pozioni e gregari con le MO.", "F2", 8.5, (0.54, 0, 0))
     p2.text(45, 463, "/aggiorna               : Modifica manuale avanzata delle statistiche, aggiunta rapida monete o equipaggiamento speciale.", "F2", 8.5, (0.54, 0, 0))
-    p2.text(45, 449, "/esporta                : Esporta la cronaca completa dell'avventura in un file Markdown formattato (cartella cronache/).", "F2", 8.5, (0.54, 0, 0))
+    p2.text(45, 449, "/esporta                : Cronaca Markdown, mappa tattica, scheda PDF o il Racconto Progressivo (/esporta racconto).", "F2", 8.5, (0.54, 0, 0))
 
     # Sezione 6: Mappe Vettoriali A4 & Cartografia
     p2.rect(35, 290, 525, 135, fill=(0.98, 0.98, 0.97), stroke=(0.54, 0.0, 0.0), line_width=1.0)
@@ -3483,7 +3746,7 @@ def aggiorna_manuale_comandi_pdf(forza: bool = False, silenzioso: bool = False) 
 
     p2.text(45, 242, "/suoni                  : Attiva o disattiva gli effetti sonori retro chiptune 8-bit sintetizzati in Python puro.", "F2", 8.5, (0.54, 0, 0))
     p2.text(45, 228, "/suoni test             : Riproduce tutti gli 8 effetti sonori (dado, critico, fallimento, danno, tesoro, levelup, intro, magia).", "F1", 8, (0.3, 0.3, 0.3))
-    p2.text(45, 214, "/modello (o /ai)        : Modello del provider attivo. /provider <nome>: gemini, openai, deepseek, claude, custom. Menu [Z].", "F2", 8.5, (0.54, 0, 0))
+    p2.text(45, 214, "/modello (o /ai): modello AI attivo; /provider <nome>: sorgente AI (menu [Z]). /racconto: romanzo progressivo.", "F2", 8.5, (0.54, 0, 0))
     p2.text(45, 200, "/sql (o /db)            : Mostra le statistiche e lo stato del database relazionale SQLite dnd_becmi.db.", "F2", 8.5, (0.54, 0, 0))
     p2.text(45, 186, "/help (o /aiuto)        : Mostra la guida sintetica direttamente nel terminale di gioco.", "F2", 8.5, (0.54, 0, 0))
     p2.text(45, 172, "/help pdf (o /comandi pdf): Rigenera e apre questo Manuale dei Comandi in formato PDF A4 aggiornato.", "F2", 8.5, (0.54, 0, 0))
@@ -4148,6 +4411,7 @@ def gestisci_comando_riposo(db, eroi_party: list, avventura: dict):
         print(f"{CIANO}Tutti gli slot incantesimi sono stati completamente ripristinati!{RESET}")
         if consumate_raz:
             print(f"{DIM}Consumate {consumate_raz} razioni di cibo per il sostentamento del party.{RESET}")
+        segna_evento_racconto(avventura, "dopo il riposo lungo")
 
         if avventura.get("stato_dungeon", {}).get("luce_ambientale", False):
             extra_notte = "\n[Il riposo trascorre tranquillo e protetto nella sicurezza della locanda/città.]"
@@ -4396,7 +4660,7 @@ def avvia_host_lan(db: DnDDatabase, avventure: dict, personaggi: dict, api_key: 
         testo_dm = chiama_gemini(avventura["storia"], api_key, costruisci_system_prompt(eroi_party, avventura), desc_attesa="sta generando la scena iniziale LAN")
         avventura["storia"].append({"role": "model", "parts": [{"text": testo_dm}]})
         db.aggiungi_messaggio(avventura["id"], "model", testo_dm)
-        aggiorna_party_da_riquadro(eroi_party, testo_dm)
+        aggiorna_party_da_riquadro(eroi_party, testo_dm, avventura)
         for e in eroi_party:
             db.salva_personaggio(e)
 
@@ -4449,7 +4713,7 @@ def avvia_host_lan(db: DnDDatabase, avventure: dict, personaggi: dict, api_key: 
             testo_dm = chiama_gemini(avventura["storia"], api_key, costruisci_system_prompt(eroi_party, avventura), desc_attesa="sta risolvendo il round LAN")
             avventura["storia"].append({"role": "model", "parts": [{"text": testo_dm}]})
             db.aggiungi_messaggio(avventura["id"], "model", testo_dm)
-            aggiorna_party_da_riquadro(eroi_party, testo_dm)
+            aggiorna_party_da_riquadro(eroi_party, testo_dm, avventura)
             st_d = avventura.setdefault("stato_dungeon", {})
             luce_amb, amb_nome, manuale = rileva_ambiente_e_luce(testo_dm, testo_inviato, st_d)
             st_d["luce_ambientale"] = luce_amb
@@ -4544,7 +4808,7 @@ def avvia_client_lan(host_ip_predefinito=""):
 
 
 def esegui_sessione(db: DnDDatabase, avventura: dict, personaggi: dict, api_key: str):
-    global SUONI_ATTIVI, AUTODADI_ATTIVI, MODELLO, MODALITA_GIOCO
+    global SUONI_ATTIVI, AUTODADI_ATTIVI, MODELLO, MODALITA_GIOCO, RACCONTO_PROGRESSIVO
     party_nomi = avventura.get("party") or [avventura.get("eroe", "Valen di Corvobianco")]
     eroi_party = []
     for nome_e in party_nomi:
@@ -4598,7 +4862,7 @@ def esegui_sessione(db: DnDDatabase, avventura: dict, personaggi: dict, api_key:
             avventura["storia"].append({"role": "model", "parts": [{"text": testo_dm}]})
             avventura["data"] = datetime.now().strftime("%d/%m/%Y %H:%M")
             db.aggiungi_messaggio(avventura["id"], "model", testo_dm)
-            aggiorna_party_da_riquadro(eroi_party, testo_dm)
+            aggiorna_party_da_riquadro(eroi_party, testo_dm, avventura)
             st_d = avventura.setdefault("stato_dungeon", {})
             luce_amb, amb_nome, manuale = rileva_ambiente_e_luce(testo_dm, prompt_init if 'prompt_init' in locals() else '', st_d)
             st_d["luce_ambientale"] = luce_amb
@@ -4944,10 +5208,23 @@ def esegui_sessione(db: DnDDatabase, avventura: dict, personaggi: dict, api_key:
             gestisci_comando_modalita(db, avventura, sub_arg)
             continue
 
+        if cmd in ["/racconto", "/romanzo"] or cmd.startswith("/racconto ") or cmd.startswith("/romanzo "):
+            sub_r = azione.split(maxsplit=1)[1].strip().lower() if " " in azione else ""
+            if sub_r in ["scrivi", "genera", "forza", "nuovo", "capitolo"]:
+                gestisci_comando_racconto(db, eroi_party, avventura, azione, api_key)
+            else:
+                pulisci_schermo(avventura, eroi_party)
+                gestisci_comando_racconto(db, eroi_party, avventura, azione, api_key)
+                print(f"\n{DIM}--- Situazione attuale ---{RESET}\n")
+                mostra_ultimo_turno_con_dadi(avventura)
+            continue
+
         if cmd in ["/esporta", "/export", "/salva_cronaca"] or cmd.startswith("/esporta ") or cmd.startswith("/export "):
             pulisci_schermo(avventura, eroi_party)
             subcmd = azione.split(maxsplit=1)[1].strip().lower() if " " in azione else ""
-            if subcmd in ["mappa", "mappapdf"]:
+            if subcmd in ["racconto", "romanzo"]:
+                esporta_racconto_markdown(avventura)
+            elif subcmd in ["mappa", "mappapdf"]:
                 esporta_mappa_pdf_a4(avventura, eroi_party, api_key=api_key)
             elif subcmd in ["scheda", "schede", "schedapdf"]:
                 for e in eroi_party:
@@ -5075,13 +5352,20 @@ def esegui_sessione(db: DnDDatabase, avventura: dict, personaggi: dict, api_key:
         db.aggiungi_messaggio(avventura["id"], "user", testo_inviato)
 
         print(f"\n{testo_mostrato}")
+        motivo_racconto = prossimo_motivo_racconto(avventura, turno_attuale)
+        capitolo_generato = None
         try:
             pdf_attivo = avventura.get('modulo_pdf') if not avventura.get('modulo_testo') else None
-            testo_dm = chiama_gemini(avventura["storia"], api_key, costruisci_system_prompt(eroi_party, avventura), pdf_path=pdf_attivo, desc_attesa="sta valutando la scena e tirando i dadi")
+            sistema_dm = costruisci_system_prompt(eroi_party, avventura, racconto_motivo=motivo_racconto)
+            testo_dm = chiama_gemini(avventura["storia"], api_key, sistema_dm, pdf_path=pdf_attivo, desc_attesa="sta valutando la scena e tirando i dadi")
+            if motivo_racconto:
+                testo_dm, capitolo_testo = estrai_blocco_racconto(testo_dm)
+                if capitolo_testo:
+                    capitolo_generato = aggiungi_capitolo_racconto(avventura, capitolo_testo, motivo=motivo_racconto, turno=turno_attuale)
             avventura["storia"].append({"role": "model", "parts": [{"text": testo_dm}]})
             avventura["data"] = datetime.now().strftime("%d/%m/%Y %H:%M")
             db.aggiungi_messaggio(avventura["id"], "model", testo_dm)
-            aggiorna_party_da_riquadro(eroi_party, testo_dm)
+            aggiorna_party_da_riquadro(eroi_party, testo_dm, avventura)
             st_d = avventura.setdefault("stato_dungeon", {})
             luce_amb, amb_nome, manuale = rileva_ambiente_e_luce(testo_dm, testo_inviato, st_d)
             st_d["luce_ambientale"] = luce_amb
@@ -5100,7 +5384,12 @@ def esegui_sessione(db: DnDDatabase, avventura: dict, personaggi: dict, api_key:
             except Exception:
                 pass
             formatta_risposta(testo_dm, animato=True)
+            if capitolo_generato:
+                n_cap = len(capitoli_racconto(avventura))
+                print(f"\n{MAGENTA}{GRASSETTO}📖 Nuovo capitolo del Racconto Progressivo (Cap. {n_cap}, {motivo_racconto}) aggiunto!{RESET} {DIM}Usa /racconto per leggerlo.{RESET}")
         except (Exception, KeyboardInterrupt) as e:
+            if motivo_racconto and not capitolo_generato and not str(motivo_racconto).startswith("turno "):
+                segna_evento_racconto(avventura, motivo_racconto)
             if isinstance(e, KeyboardInterrupt):
                 print(f"\n{GIALLO}Azione interrotta dall'utente (Ctrl+C).{RESET}")
             else:
